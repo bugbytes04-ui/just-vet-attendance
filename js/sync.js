@@ -38,7 +38,7 @@ window.Sync = (function () {
     if (status === 'connected') return '● Connected — ' + conns.filter((c) => c.open).length + ' device(s) in sync';
     if (status === 'connecting') return '○ Connecting…';
     if (status === 'error') return '⚠ ' + (detail || 'Connection error');
-    if (!current) return 'Not signed in';
+    if (!current) return '○ Enter your team code to pull team data';
     if (current.role === 'admin') return '○ Hosting — waiting for your team';
     return '○ Not synced yet — enter your team code';
   }
@@ -54,11 +54,10 @@ window.Sync = (function () {
   }
 
   function openModal() {
-    if (!current) return;
-    const isAdmin = current.role === 'admin';
-    el('sync-host-box').classList.toggle('hidden', !isAdmin);
-    el('sync-join-box').classList.toggle('hidden', isAdmin);
-    if (!isAdmin && code && status === 'connected') el('sync-code-input').value = code;
+    const asAdmin = !!current && current.role === 'admin';
+    el('sync-host-box').classList.toggle('hidden', !asAdmin);
+    el('sync-join-box').classList.toggle('hidden', asAdmin);
+    if (!asAdmin && code && status === 'connected') el('sync-code-input').value = code;
     refresh();
     el('sync-modal').classList.remove('hidden');
   }
@@ -136,7 +135,7 @@ window.Sync = (function () {
   }
 
   function join(inputCode) {
-    if (!supported || !current) return;
+    if (!supported) return;
     const c = String(inputCode || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
     if (c.length !== 6) {
       status = 'error';
@@ -180,7 +179,17 @@ window.Sync = (function () {
   }
 
   /* ---------- Auth hook (called by app.js) ---------- */
+  let autoOpenTimer = null;
+
+  function scheduleAutoOpen() {
+    clearTimeout(autoOpenTimer);
+    autoOpenTimer = setTimeout(() => {
+      if (current && status !== 'connected') openModal();
+    }, 1500);
+  }
+
   function onAuth() {
+    clearTimeout(autoOpenTimer);
     if (!current) {
       teardown();
       closeModal();
@@ -199,6 +208,7 @@ window.Sync = (function () {
       if (last) join(last);
       else { status = 'idle'; refresh(); }
     }
+    scheduleAutoOpen();
   }
 
   /* ---------- Wire UI ---------- */

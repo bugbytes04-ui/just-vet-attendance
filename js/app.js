@@ -714,6 +714,40 @@ $('#login-form').addEventListener('submit', async (ev) => {
   enterApp(emp);
 });
 
+/* Self sign-up (office staff / VMR — admin can never self-register) */
+$('#signup-form').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const name = $('#su-name').value.trim();
+  const username = $('#su-user').value.trim().toLowerCase();
+  const pass = $('#su-pass').value;
+  const role = $('#su-role').value;
+  if (!name || !username || pass.length < 4) return toast('Fill all fields (min 4 char password)', 'err');
+  const emps = employees();
+  if (emps.some((e) => e.username === username)) return toast('Username already taken', 'err');
+  const now = Date.now();
+  const emp = { id: uid(), name, username, pass: await hashPass(pass), role, active: true, created: now, updatedAt: now };
+  saveEmployees([...emps, emp]);
+  $('#signup-form').reset();
+  localChanged();
+  enterApp(emp);
+  toast('Account created — welcome ' + name);
+});
+
+/* Sign In / Create Account tabs */
+$$('.auth-tab').forEach((b) =>
+  b.addEventListener('click', () => {
+    const mode = b.dataset.auth;
+    $$('.auth-tab').forEach((x) => x.classList.toggle('active', x === b));
+    $('#login-form').classList.toggle('hidden', mode !== 'signin');
+    $('#signup-form').classList.toggle('hidden', mode !== 'signup');
+    $('#login-error').classList.add('hidden');
+  }));
+
+/* Enter team code before signing in (fresh device has no users yet) */
+$('#btn-pre-sync').addEventListener('click', () => {
+  if (window.Sync) Sync.openModal();
+});
+
 $('#btn-logout').addEventListener('click', logout);
 
 $$('.nav-btn').forEach((b) =>
