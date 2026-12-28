@@ -54,7 +54,7 @@ window.Sync = (function () {
   }
 
   function openModal() {
-    const asAdmin = !!current && current.role === 'admin';
+    const asAdmin = !!current && current.role === 'admin' && !conns.some((c) => c.open);
     el('sync-host-box').classList.toggle('hidden', !asAdmin);
     el('sync-join-box').classList.toggle('hidden', asAdmin);
     if (!asAdmin && code && status === 'connected') el('sync-code-input').value = code;
@@ -195,14 +195,17 @@ window.Sync = (function () {
       closeModal();
       return;
     }
-    if (current.role === 'admin') {
+    const joinedClient = conns.some((c) => c.open);
+    if (current.role === 'admin' && !joinedClient) {
       code = localStorage.getItem(CODE_KEY) || genCode();
       localStorage.setItem(CODE_KEY, code);
     }
     refresh();
     if (!supported) { status = 'idle'; refresh(); return; }
     if (current.role === 'admin') {
-      host();
+      /* if they joined the team before login, stay a client — no 2nd host code */
+      if (joinedClient) refresh();
+      else host();
     } else {
       const last = localStorage.getItem(LAST_KEY);
       if (last) join(last);

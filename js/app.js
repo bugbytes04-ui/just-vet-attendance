@@ -117,7 +117,11 @@ function applyRemoteState(st) {
 let pendingRender = false;
 
 function refreshAfterSync() {
-  if (!current) return;
+  if (!current) {
+    /* Pre-login sync on a fresh device: once team users arrive, allow sign-in */
+    if (employees().length && !$('#screen-setup').classList.contains('hidden')) show('login');
+    return;
+  }
   const fresh = employees().find((e) => e.id === current.id);
   if (!fresh || !fresh.active) {
     toast('Your account was disabled by admin', 'err');
@@ -745,6 +749,11 @@ $$('.auth-tab').forEach((b) =>
 
 /* Enter team code before signing in (fresh device has no users yet) */
 $('#btn-pre-sync').addEventListener('click', () => {
+  if (window.Sync) Sync.openModal();
+});
+
+/* Fresh device with no users: pull the team instead of creating a new admin */
+$('#btn-setup-sync').addEventListener('click', () => {
   if (window.Sync) Sync.openModal();
 });
 
