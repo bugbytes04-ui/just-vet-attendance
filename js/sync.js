@@ -14,17 +14,45 @@ window.Sync = (function () {
     typeof window.RTCPeerConnection !== 'undefined' &&
     typeof window.Peer !== 'undefined';
 
+  /* STUN for direct paths + free TURN relay so connections work across
+     strict NATs / mobile networks (the usual cause of stuck "Connecting") */
+  const ICE = [
+    { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] },
+    { urls: 'turn:openrelay.metered.ca:80', username: 'openrelayproject', credential: 'openrelayproject' },
+    { urls: 'turn:openrelay.metered.ca:443', username: 'openrelayproject', credential: 'openrelayproject' },
+    { urls: 'turn:openrelay.metered.ca:443?transport=tcp', username: 'openrelayproject', credential: 'openrelayproject' }
+  ];
+  const peerOpts = { debug: 0, config: { iceServers: ICE } };
+
   let peer = null;
   let conns = [];
   let hosting = false;
   let code = null;
-  let status = 'idle'; // idle | connecting | connected | error
+  let mode = null;          // 'host' | 'join'
+  let status = 'idle';      // idle | connecting | connected | error
   let detail = '';
+  let connectTimer = null;
 
   const genCode = () =>
     Array.from({ length: 6 }, () => ALPHABET[Math.floor(Math.random() * ALPHABET.length)]).join('');
 
   const el = (id) => document.getElementById(id);
+
+  function armConnectTimeout() {
+    clearTimeout(connectTimer);
+    connectTimer = setTimeout(() => {
+      if (status === 'connecting') {
+        status = 'error';
+        detail = 'Connection timed out — keep the other device\'s app open and online, then tap Retry';
+        refresh();
+      }
+    }, 20000);
+  }
+
+  function clearConnectTimeout() {
+    clearTimeout(connectTimer);
+    connectTimer = null;
+  }
 
   /* ---------- UI ---------- */
   function setDot() {
@@ -36,7 +64,7 @@ window.Sync = (function () {
   function statusText() {
     if (!supported) return 'P2P sync is not supported in this browser';
     if (status === 'connected') return '● Connected — ' + conns.filter((c) => c.open).length + ' device(s) in sync';
-    if (status === 'connecting') return '○ Connecting…';
+    if (status === 'connecting') return '○ Connecting… (keep the other device\'s app open)';
     if (status === 'error') return '⚠ ' + (detail || 'Connection error');
     if (!current) return '○ Enter your team code to pull team data';
     if (current.role === 'admin') return '○ Hosting — waiting for your team';
@@ -51,6 +79,8 @@ window.Sync = (function () {
     if (codeBox) codeBox.textContent = code || '------';
     const disc = el('sync-disconnect');
     if (disc) disc.classList.toggle('hidden', status !== 'connected' && status !== 'connecting');
+    const retry = el('sync-retry');
+    if (retry) retry.classList.toggle('hidden', status !== 'error');
   }
 
   function openModal() {
@@ -75,13 +105,17 @@ window.Sync = (function () {
     hosting = false;
     status = 'idle';
     detail = '';
+    mode = null;
+    clearConnectTimeout();
     refresh();
   }
 
   function wire(conn) {
     conns.push(conn);
     conn.on('open', () => {
+      clearConnectTimeout();
       status = 'connected';
+      detail = '';
       refresh();
       try { conn.send(syncSnapshot()); } catch { /* ignore */ }
     });
@@ -94,12 +128,14 @@ window.Sync = (function () {
     conn.on('close', () => {
       conns = conns.filter((c) => c !== conn);
       status = conns.some((c) => c.open) ? 'connected' : hosting ? 'connecting' : 'idle';
+      if (status === 'connecting' && !hosting) armConnectTimeout();
       refresh();
     });
-    conn.on('error', () => {
+    conn.on('error', (err) => {
       conns = conns.filter((c) => c !== conn);
       status = 'error';
-      detail = 'Peer connection failed';
+      detail = 'Peer connection failed' + (err && err.message ? ': ' + err.message : '') + ' — tap Retry';
+      clearConnectTimeout();
       refresh();
     });
   }
@@ -110,13 +146,15 @@ window.Sync = (function () {
     code = newCode || localStorage.getItem(CODE_KEY) || genCode();
     localStorage.setItem(CODE_KEY, code);
     hosting = true;
+    mode = 'host';
     status = 'connecting';
     refresh();
     try {
-      peer = new Peer(ID_PREFIX + code, { debug: 0 });
+      peer = new Peer(ID_PREFIX + code, peerOpts);
     } catch {
       status = 'error';
       detail = 'Could not start sync host';
+      clearConnectTimeout();
       refresh();
       return;
     }
@@ -126,9 +164,10 @@ window.Sync = (function () {
       status = 'error';
       detail =
         err && err.type === 'unavailable-id'
-          ? 'That code is already in use — click New code'
-          : (err && err.type) || 'Host error';
+          ? 'That code is already in use — tap New code'
+          : 'Host error: ' + ((err && err.type) || 'unknown') + ' — tap Retry';
       hosting = false;
+      clearConnectTimeout();
       refresh();
     });
     peer.on('disconnected', () => { try { peer.reconnect(); } catch { /* ignore */ } });
@@ -146,13 +185,16 @@ window.Sync = (function () {
     teardown();
     code = c;
     localStorage.setItem(LAST_KEY, c);
+    mode = 'join';
     status = 'connecting';
+    armConnectTimeout();
     refresh();
     try {
-      peer = new Peer({ debug: 0 });
+      peer = new Peer(peerOpts);
     } catch {
       status = 'error';
       detail = 'Could not start P2P client';
+      clearConnectTimeout();
       refresh();
       return;
     }
@@ -164,10 +206,17 @@ window.Sync = (function () {
       status = 'error';
       detail =
         err && err.type === 'peer-unavailable'
-          ? 'No host found for that code (is the admin online?)'
-          : (err && err.type) || 'Connection error';
+          ? 'No host found for that code (is the admin\'s app open?) — tap Retry'
+          : 'Connection error: ' + ((err && err.type) || 'unknown') + ' — tap Retry';
+      clearConnectTimeout();
       refresh();
     });
+    peer.on('disconnected', () => { try { peer.reconnect(); } catch { /* ignore */ } });
+  }
+
+  function retry() {
+    if (mode === 'host') host();
+    else join(code || localStorage.getItem(LAST_KEY) || '');
   }
 
   function broadcast() {
@@ -238,6 +287,8 @@ window.Sync = (function () {
       }
     });
     el('sync-connect').addEventListener('click', () => join(el('sync-code-input').value));
+    const retryBtn = el('sync-retry');
+    if (retryBtn) retryBtn.addEventListener('click', retry);
     el('sync-code-input').addEventListener('input', (e) => {
       e.target.value = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
     });
