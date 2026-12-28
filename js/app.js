@@ -197,8 +197,42 @@ function todayStats(empId) {
   return {
     inTime: ins.length ? fmtTime(ins[0].ts) : '—',
     outTime: outs.length ? fmtTime(outs[outs.length - 1].ts) : '—',
-    worked: msToHm(workedMs)
+    worked: msToHm(workedMs),
+    km: dayKmFor(empId, Date.now())
   };
+}
+
+/* Total km driven today: pairs each punch-out's end km with the
+   preceding punch-in's start km (handles multiple trips per day). */
+function dayKmFor(empId, ts) {
+  const key = dayKey(ts);
+  const today = recordsFor(empId)
+    .filter((r) => dayKey(r.ts) === key)
+    .sort((a, b) => a.ts - b.ts);
+  let pending = null, total = 0, any = false;
+  for (const r of today) {
+    if (r.type === 'in' && typeof r.kmStart === 'number') pending = r.kmStart;
+    else if (r.type === 'out' && typeof r.kmEnd === 'number' && pending != null) {
+      const d = r.kmEnd - pending;
+      if (d >= 0) { total += d; any = true; }
+      pending = null;
+    }
+  }
+  return any ? Math.round(total * 10) / 10 : null;
+}
+
+/* Start km of today's open (not yet punched out) trip, if any. */
+function pendingKmStart(empId) {
+  const key = dayKey(Date.now());
+  const today = recordsFor(empId)
+    .filter((r) => dayKey(r.ts) === key)
+    .sort((a, b) => a.ts - b.ts);
+  let start = null;
+  for (const r of today) {
+    if (r.type === 'in' && typeof r.kmStart === 'number') start = r.kmStart;
+    else if (r.type === 'out') start = null;
+  }
+  return start;
 }
 
 function msToHm(ms) {
@@ -285,6 +319,11 @@ function viewHome() {
       <label>Remark <span class="muted">(optional)</span>
         <textarea id="punch-remark" maxlength="200" placeholder="${working ? 'e.g. Finished surgery duty' : 'e.g. Starting morning shift'}"></textarea>
       </label>
+      ${isRep() ? `
+      <label>${working ? 'End km' : 'Start km'} <span class="muted">(odometer for the day)</span>
+        <input type="number" id="punch-km" min="0" step="0.1" inputmode="decimal"
+          placeholder="${working ? 'e.g. 12450.5' : 'e.g. 12380'}" />
+      </label>` : ''}
       <div class="punch-actions">
         <button class="btn ${working ? 'btn-orange' : 'btn-primary'}" id="btn-punch">
           ${working ? 'Punch Out' : 'Punch In'}
@@ -295,10 +334,11 @@ function viewHome() {
 
     <div class="card">
       <h2>Today</h2>
-      <div class="today-grid">
+      <div class="today-grid ${isRep() ? 'four' : ''}">
         <div><b>${t.inTime}</b><small>In</small></div>
         <div><b>${t.outTime}</b><small>Out</small></div>
         <div><b>${t.worked}</b><small>Worked</small></div>
+        ${isRep() ? `<div><b>${t.km != null ? t.km + ' km' : '—'}</b><small>Km today</small></div>` : ''}
       </div>
     </div>`;
 }
@@ -349,18 +389,39 @@ async function doPunch() {
     if (!last || last.ts > now) { toast('Invalid punch state', 'err'); return; }
   }
 
+  /* VMR odometer: start km on punch in, end km on punch out */
+  let km = null;
+  if (isRep()) {
+    const kmEl = $('#punch-km');
+    const raw = kmEl ? String(kmEl.value).trim() : '';
+    if (raw === '' || isNaN(+raw) || +raw < 0) {
+      toast('Enter ' + (working ? 'end' : 'start') + ' km for the day', 'err');
+      return;
+    }
+    km = +raw;
+    if (working) {
+      const start = pendingKmStart(current.id);
+      if (start != null && km < start) {
+        toast('End km (' + km + ") can't be less than start km (" + start + ')', 'err');
+        return;
+      }
+    }
+  }
+
   if (btn) { btn.disabled = true; btn.textContent = 'Getting location…'; }
   const loc = await getLocation();
   const locNote = loc ? '' : ' · no location (GPS/permission off)';
+  const kmField = km == null ? {} : working ? { kmEnd: km } : { kmStart: km };
 
   if (!working) {
-    list.push({ id: uid(), empId: current.id, type: 'in', ts: now, remark, loc, updatedAt: now });
+    list.push({ id: uid(), empId: current.id, type: 'in', ts: now, remark, loc, ...kmField, updatedAt: now });
     saveRecords(list);
-    toast('Punched IN at ' + fmtTime(now) + (remark ? ' · remark saved' : '') + locNote);
+    toast('Punched IN at ' + fmtTime(now) + (remark ? ' · remark saved' : '') + (km != null ? ' · ' + km + ' km' : '') + locNote);
   } else {
-    list.push({ id: uid(), empId: current.id, type: 'out', ts: now, remark, loc, updatedAt: now });
+    list.push({ id: uid(), empId: current.id, type: 'out', ts: now, remark, loc, ...kmField, updatedAt: now });
     saveRecords(list);
-    toast('Punched OUT at ' + fmtTime(now) + (remark ? ' · remark saved' : '') + locNote);
+    const dayKm = dayKmFor(current.id, now);
+    toast('Punched OUT at ' + fmtTime(now) + (remark ? ' · remark saved' : '') + (dayKm != null ? ' · ' + dayKm + ' km today' : '') + locNote);
   }
   localChanged();
   render();
@@ -385,6 +446,8 @@ function recordRow(r) {
       <div class="meta">
         <b>${esc(emp ? emp.name : 'Deleted user')} <span class="tag ${r.type}">${r.type === 'in' ? 'Punch In' : 'Punch Out'}</span></b>
         <time>${fmtDate(r.ts)} · ${fmtTime(r.ts)}</time>
+        ${typeof r.kmStart === 'number' ? `<div class="remark">Start km: ${r.kmStart}</div>` : ''}
+        ${typeof r.kmEnd === 'number' ? `<div class="remark">End km: ${r.kmEnd}</div>` : ''}
         ${r.remark ? `<div class="remark">${esc(r.remark)}</div>` : ''}
       </div>
     </div>`;
@@ -572,6 +635,7 @@ function viewAdmin() {
                 <td class="row-actions">
                   <button class="btn btn-ghost btn-small" data-act="reset" data-id="${e.id}">Reset PW</button>
                   <button class="btn btn-ghost btn-small" data-act="toggle" data-id="${e.id}">${e.active ? 'Disable' : 'Enable'}</button>
+                  <button class="btn btn-ghost btn-small" data-act="csv" data-id="${e.id}">CSV</button>
                   <button class="btn btn-danger btn-small" data-act="del" data-id="${e.id}">Delete</button>
                 </td>
               </tr>`).join('') || '<tr><td colspan="5" class="empty">No employees yet.</td></tr>'}
@@ -606,10 +670,12 @@ function viewAdmin() {
           ${emps.map((e) => `<option value="${e.id}">${esc(e.name)}</option>`).join('')}
         </select>
         <button class="btn btn-ghost btn-small" id="btn-filter">Filter</button>
+        <button class="btn btn-primary btn-small" id="btn-export">Export CSV</button>
+        <span class="muted" style="font-size:12px">CSV respects the filters — pick one employee for a user-wise report</span>
       </div>
       <div class="table-wrap">
         <table>
-          <thead><tr><th>Employee</th><th>Type</th><th>Date</th><th>Time</th><th>Remark</th></tr></thead>
+          <thead><tr><th>Employee</th><th>Type</th><th>Date</th><th>Time</th><th>Km</th><th>Remark</th></tr></thead>
           <tbody id="rec-body">${rowsForFilter(recs)}</tbody>
         </table>
       </div>
@@ -626,7 +692,7 @@ function filteredRecords() {
 }
 
 function rowsForFilter(list) {
-  if (!list.length) return '<tr><td colspan="5" class="empty">No records match.</td></tr>';
+  if (!list.length) return '<tr><td colspan="6" class="empty">No records match.</td></tr>';
   return list.map((r) => {
     const e = employees().find((x) => x.id === r.empId);
     return `<tr>
@@ -634,9 +700,77 @@ function rowsForFilter(list) {
       <td><span class="tag ${r.type}">${r.type === 'in' ? 'In' : 'Out'}</span></td>
       <td>${fmtDate(r.ts)}</td>
       <td>${fmtTime(r.ts)}</td>
+      <td>${kmCell(r)}</td>
       <td>${r.remark ? esc(r.remark) : '—'}</td>
     </tr>`;
   }).join('');
+}
+
+function kmCell(r) {
+  if (typeof r.kmStart === 'number') return 'Start ' + r.kmStart;
+  if (typeof r.kmEnd === 'number') {
+    const d = dayKmFor(r.empId, r.ts);
+    return 'End ' + r.kmEnd + (d != null ? ' · ' + d + ' km/day' : '');
+  }
+  return '—';
+}
+
+/* ---------- CSV export (admin) ---------- */
+function csvEscape(v) {
+  const s = v == null ? '' : String(v);
+  return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+}
+
+function attendanceCsvRows(list) {
+  const rows = [['Employee', 'Type', 'Date', 'Time', 'Remark', 'Start Km', 'End Km', 'Day Km', 'Latitude', 'Longitude', 'Accuracy (m)']];
+  list.slice().sort((a, b) => a.ts - b.ts).forEach((r) => {
+    const e = employees().find((x) => x.id === r.empId);
+    const dayKm = dayKmFor(r.empId, r.ts);
+    rows.push([
+      e ? e.name : 'Deleted user',
+      r.type === 'in' ? 'Punch In' : 'Punch Out',
+      fmtDate(r.ts),
+      fmtTime(r.ts),
+      r.remark || '',
+      typeof r.kmStart === 'number' ? r.kmStart : '',
+      typeof r.kmEnd === 'number' ? r.kmEnd : '',
+      dayKm != null ? dayKm : '',
+      r.loc ? r.loc.lat : '',
+      r.loc ? r.loc.lon : '',
+      r.loc && r.loc.acc ? r.loc.acc : '',
+    ]);
+  });
+  return rows;
+}
+
+function downloadCsv(filename, rows) {
+  const csv = rows.map((r) => r.map(csvEscape).join(',')).join('\r\n');
+  try {
+    const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  } catch { /* download unsupported */ }
+  toast('Exported ' + filename);
+}
+
+function exportFilteredCsv() {
+  const list = filteredRecords();
+  if (!list.length) return toast('No records to export', 'err');
+  const emp = $('#f-emp').value;
+  const e = emp ? employees().find((x) => x.id === emp) : null;
+  const who = e ? e.username : 'all-users';
+  downloadCsv('attendance-' + who + '-' + dayKey(Date.now()) + '.csv', attendanceCsvRows(list));
+}
+
+function exportUserCsv(e) {
+  const list = recordsFor(e.id);
+  if (!list.length) return toast('No records for ' + e.name, 'err');
+  downloadCsv('report-' + e.username + '-' + dayKey(Date.now()) + '.csv', attendanceCsvRows(list));
 }
 
 /* ---------- Punch map (admin only) ---------- */
@@ -700,6 +834,8 @@ function renderMapMarkers() {
       .bindPopup(
         `<b>${esc(e ? e.name : 'Deleted user')}</b> · ${r.type === 'in' ? 'Punch In' : 'Punch Out'}` +
         `<br>${fmtDate(r.ts)} · ${fmtTime(r.ts)}` +
+        (typeof r.kmStart === 'number' ? `<br>Start km: ${r.kmStart}` : '') +
+        (typeof r.kmEnd === 'number' ? `<br>End km: ${r.kmEnd}` : '') +
         (r.loc.acc ? `<br>Accuracy &plusmn;${r.loc.acc}m` : '') +
         (r.remark ? `<br>Remark: ${esc(r.remark)}` : '')
       )
@@ -759,6 +895,9 @@ async function adminAction(act, id) {
     saveRecords(records().filter((r) => r.empId !== id));
     saveVisits(visits().filter((v) => v.empId !== id));
     toast('Deleted ' + e.name);
+  } else if (act === 'csv') {
+    exportUserCsv(e);
+    return;
   }
   localChanged();
   render();
@@ -805,6 +944,9 @@ function bindView() {
 
   const fBtn = $('#btn-filter');
   if (fBtn) fBtn.addEventListener('click', () => { $('#rec-body').innerHTML = rowsForFilter(filteredRecords()); });
+
+  const expBtn = $('#btn-export');
+  if (expBtn) expBtn.addEventListener('click', exportFilteredCsv);
 
   const mBtn = $('#btn-mfilter');
   if (mBtn) {

@@ -283,6 +283,7 @@ textarea { resize: vertical; min-height: 70px; }
 }
 .today-grid b { display: block; color: var(--green); font-size: 1.05rem; }
 .today-grid small { color: var(--gray); font-size: .7rem; text-transform: uppercase; letter-spacing: .04em; }
+.today-grid.four { grid-template-columns: repeat(4, 1fr); }
 
 /* ---------- History ---------- */
 .record {
@@ -543,6 +544,7 @@ input[type="checkbox"] { width: auto; margin-top: 0; }
 
 @media (max-width: 420px) {
   .today-grid { grid-template-columns: repeat(3, 1fr); }
+  .today-grid.four { grid-template-columns: repeat(2, 1fr); }
   .status-card .big { font-size: 1.6rem; }
 }
 
