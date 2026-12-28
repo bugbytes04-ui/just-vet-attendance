@@ -119,7 +119,11 @@ let pendingRender = false;
 function refreshAfterSync() {
   if (!current) {
     /* Pre-login sync on a fresh device: once team users arrive, allow sign-in */
+    const onAuthScreen =
+      !$('#screen-login').classList.contains('hidden') ||
+      !$('#screen-setup').classList.contains('hidden');
     if (employees().length && !$('#screen-setup').classList.contains('hidden')) show('login');
+    if (onAuthScreen && employees().length) toast('Team users loaded — sign in now');
     return;
   }
   const fresh = employees().find((e) => e.id === current.id);
@@ -704,8 +708,15 @@ $('#login-form').addEventListener('submit', async (ev) => {
   const pass = $('#login-pass').value;
   const emp = employees().find((e) => e.username === username);
   const err = $('#login-error');
-  if (!emp || emp.pass !== (await hashPass(pass))) {
-    err.textContent = 'Invalid username or password.';
+  if (!emp) {
+    err.textContent = employees().length
+      ? 'No user "' + username + '" on this device. Tap "Have a team code? Sync now" below to pull users from your admin, then sign in.'
+      : 'No users on this device yet — tap "Have a team code? Sync now" below, enter your admin\'s code, then sign in.';
+    err.classList.remove('hidden');
+    return;
+  }
+  if (emp.pass !== (await hashPass(pass))) {
+    err.textContent = 'Incorrect password.';
     err.classList.remove('hidden');
     return;
   }
