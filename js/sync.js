@@ -31,8 +31,11 @@ window.Sync = (function () {
   let mode = null;          // 'host' | 'join'
   let status = 'idle';      // idle | connecting | connected | error
   let detail = '';
-  const APP_VERSION = 'v11';
+  const APP_VERSION = 'v12';
   let connectTimer = null;
+  let watchdog = null;
+  let everConnected = false;   // this join session ever reached the host
+  let lastAttemptAt = 0;
 
   const genCode = () =>
     Array.from({ length: 6 }, () => ALPHABET[Math.floor(Math.random() * ALPHABET.length)]).join('');
@@ -74,6 +77,8 @@ window.Sync = (function () {
   function statusText() {
     if (!supported) return 'P2P sync is not supported in this browser';
     if (status === 'connected') return '● Connected — ' + conns.filter((c) => c.open).length + ' device(s) in sync';
+    if (status === 'connecting' && mode === 'join' && everConnected)
+      return '↻ Connection lost — reconnecting automatically…';
     if (status === 'connecting') return '○ Connecting… (keep the other device\'s app open)';
     if (status === 'error') return '⚠ ' + (detail || 'Connection error');
     if (!current) return '○ Enter your team code to pull team data';
@@ -110,6 +115,7 @@ window.Sync = (function () {
 
   /* ---------- Connections ---------- */
   function teardown() {
+    stopWatchdog();
     conns.forEach((c) => { try { c.close(); } catch { /* ignore */ } });
     conns = [];
     if (peer) { try { peer.destroy(); } catch { /* ignore */ } }
@@ -118,14 +124,44 @@ window.Sync = (function () {
     status = 'idle';
     detail = '';
     mode = null;
+    everConnected = false;
+    lastAttemptAt = 0;
     clearConnectTimeout();
     refresh();
+  }
+
+  /* Re-establish the data link without re-entering the code:
+     runs every 8s while in join mode and not connected — survives
+     internet drops, admin app restarts, and backgrounding. */
+  function doConnect() {
+    if (mode !== 'join' || !peer || !peer.open) return;
+    if (conns.some((c) => c.open)) return;
+    if (Date.now() - lastAttemptAt < 4000) return;
+    lastAttemptAt = Date.now();
+    try {
+      const conn = peer.connect(ID_PREFIX + code, { reliable: true });
+      if (conn) wire(conn);
+    } catch { /* next tick will retry */ }
+  }
+
+  function startWatchdog() {
+    stopWatchdog();
+    watchdog = setInterval(() => {
+      if (mode !== 'join') { stopWatchdog(); return; }
+      if (conns.some((c) => c.open)) return;
+      doConnect();
+    }, 8000);
+  }
+
+  function stopWatchdog() {
+    if (watchdog) { clearInterval(watchdog); watchdog = null; }
   }
 
   function wire(conn) {
     conns.push(conn);
     conn.on('open', () => {
       clearConnectTimeout();
+      if (mode === 'join') everConnected = true;
       status = 'connected';
       detail = '';
       refresh();
@@ -139,15 +175,23 @@ window.Sync = (function () {
     });
     conn.on('close', () => {
       conns = conns.filter((c) => c !== conn);
-      status = conns.some((c) => c.open) ? 'connected' : hosting ? 'connecting' : 'idle';
-      if (status === 'connecting' && !hosting) armConnectTimeout();
+      if (conns.some((c) => c.open)) status = 'connected';
+      else if (hosting) status = 'connecting';
+      else if (mode === 'join' && everConnected) status = 'connecting'; // watchdog will re-pair
+      else if (status !== 'error') status = 'idle';
+      if (status === 'connecting' && !hosting && !everConnected) armConnectTimeout();
       refresh();
     });
     conn.on('error', (err) => {
       conns = conns.filter((c) => c !== conn);
-      status = 'error';
-      detail = 'Peer connection failed' + (err && err.message ? ': ' + err.message : '') + ' — tap Retry';
-      clearConnectTimeout();
+      if (mode === 'join' && everConnected) {
+        /* transient blip — watchdog re-pairs automatically */
+        status = 'connecting';
+      } else {
+        status = 'error';
+        detail = 'Peer connection failed' + (err && err.message ? ': ' + err.message : '') + ' — tap Retry';
+        clearConnectTimeout();
+      }
       refresh();
     });
   }
@@ -170,7 +214,10 @@ window.Sync = (function () {
       refresh();
       return;
     }
-    peer.on('open', () => { status = 'connecting'; refresh(); });
+    peer.on('open', () => {
+      status = conns.some((c) => c.open) ? 'connected' : 'connecting';
+      refresh();
+    });
     peer.on('connection', wire);
     peer.on('error', (err) => {
       status = 'error';
@@ -199,6 +246,7 @@ window.Sync = (function () {
     localStorage.setItem(LAST_KEY, c);
     mode = 'join';
     status = 'connecting';
+    everConnected = false;
     armConnectTimeout();
     refresh();
     try {
@@ -210,11 +258,14 @@ window.Sync = (function () {
       refresh();
       return;
     }
-    peer.on('open', () => {
-      const conn = peer.connect(ID_PREFIX + c, { reliable: true });
-      if (conn) wire(conn);
-    });
+    peer.on('open', () => doConnect());
     peer.on('error', (err) => {
+      if (everConnected) {
+        /* broker blip after a successful pairing — keep auto-retrying */
+        status = 'connecting';
+        refresh();
+        return;
+      }
       status = 'error';
       detail =
         err && err.type === 'peer-unavailable'
@@ -224,6 +275,7 @@ window.Sync = (function () {
       refresh();
     });
     peer.on('disconnected', () => { try { peer.reconnect(); } catch { /* ignore */ } });
+    startWatchdog();
   }
 
   function retry() {
