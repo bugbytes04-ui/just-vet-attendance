@@ -31,6 +31,7 @@ window.Sync = (function () {
   let mode = null;          // 'host' | 'join'
   let status = 'idle';      // idle | connecting | connected | error
   let detail = '';
+  const APP_VERSION = 'v11';
   let connectTimer = null;
 
   const genCode = () =>
@@ -40,13 +41,22 @@ window.Sync = (function () {
 
   function armConnectTimeout() {
     clearTimeout(connectTimer);
-    connectTimer = setTimeout(() => {
-      if (status === 'connecting') {
+    const startedAt = Date.now();
+    const LIMIT = 15000;
+    const tick = () => {
+      if (status !== 'connecting') { clearTimeout(connectTimer); return; }
+      const secs = Math.round((Date.now() - startedAt) / 1000);
+      if (Date.now() - startedAt >= LIMIT) {
         status = 'error';
-        detail = 'Connection timed out — keep the other device\'s app open and online, then tap Retry';
+        detail = 'Connection timed out after 15s — keep the admin\'s app open, then tap Retry';
         refresh();
+        return;
       }
-    }, 20000);
+      const st = el('sync-status');
+      if (st) st.textContent = `○ Connecting… ${secs}s (keep the other device's app open)`;
+      connectTimer = setTimeout(tick, 1000);
+    };
+    connectTimer = setTimeout(tick, 1000);
   }
 
   function clearConnectTimeout() {
@@ -81,6 +91,8 @@ window.Sync = (function () {
     if (disc) disc.classList.toggle('hidden', status !== 'connected' && status !== 'connecting');
     const retry = el('sync-retry');
     if (retry) retry.classList.toggle('hidden', status !== 'error');
+    const ver = el('sync-ver');
+    if (ver) ver.textContent = 'App ' + APP_VERSION;
   }
 
   function openModal() {

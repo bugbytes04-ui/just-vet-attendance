@@ -1,4 +1,4 @@
-const CACHE = 'justvet-v10';
+const CACHE = 'justvet-v11';
 const ASSETS = [
   './',
   './index.html',
