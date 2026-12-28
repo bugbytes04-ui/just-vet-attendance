@@ -1,11 +1,13 @@
-const CACHE = 'justvet-v12';
+const CACHE = 'justvet-v13';
 const ASSETS = [
   './',
   './index.html',
   './css/style.css',
+  './css/leaflet.css',
   './js/app.js',
   './js/sync.js',
   './js/vendor/peerjs.min.js',
+  './js/vendor/leaflet.js',
   './manifest.webmanifest',
   './assets/logo.jpeg',
   './assets/icon-192.png',

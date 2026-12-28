@@ -249,8 +249,12 @@ function logout() {
 }
 
 /* ================= Rendering ================= */
+let punchMap = null;
+let punchLayer = null;
+
 function render() {
   if (timerId) { clearInterval(timerId); timerId = null; }
+  if (punchMap) { try { punchMap.remove(); } catch { /* ignore */ } punchMap = null; punchLayer = null; }
   $$('.nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
   const view = $('#view');
   if (tab === 'home') view.innerHTML = viewHome();
@@ -312,24 +316,51 @@ function startElapsed() {
   timerId = setInterval(tick, 1000);
 }
 
-function doPunch() {
+function getLocation() {
+  return new Promise((resolve) => {
+    if (!navigator.geolocation) return resolve(null);
+    let done = false;
+    const finish = (v) => { if (!done) { done = true; resolve(v); } };
+    try {
+      navigator.geolocation.getCurrentPosition(
+        (p) => finish({
+          lat: +p.coords.latitude.toFixed(6),
+          lon: +p.coords.longitude.toFixed(6),
+          acc: Math.round(p.coords.accuracy || 0),
+        }),
+        () => finish(null),
+        { enableHighAccuracy: true, timeout: 8000, maximumAge: 30000 }
+      );
+    } catch { finish(null); }
+    setTimeout(() => finish(null), 9000); // hard cap — never block the punch
+  });
+}
+
+async function doPunch() {
+  const btn = $('#btn-punch');
   const working = isWorking(current.id);
   const remarkEl = $('#punch-remark');
   const remark = (remarkEl.value || '').trim();
-
   const list = records();
   const now = Date.now();
 
-  if (!working) {
-    list.push({ id: uid(), empId: current.id, type: 'in', ts: now, remark, updatedAt: now });
-    saveRecords(list);
-    toast('Punched IN at ' + fmtTime(now) + (remark ? ' · remark saved' : ''));
-  } else {
+  if (working) {
     const last = lastRecord(current.id);
     if (!last || last.ts > now) { toast('Invalid punch state', 'err'); return; }
-    list.push({ id: uid(), empId: current.id, type: 'out', ts: now, remark, updatedAt: now });
+  }
+
+  if (btn) { btn.disabled = true; btn.textContent = 'Getting location…'; }
+  const loc = await getLocation();
+  const locNote = loc ? '' : ' · no location (GPS/permission off)';
+
+  if (!working) {
+    list.push({ id: uid(), empId: current.id, type: 'in', ts: now, remark, loc, updatedAt: now });
     saveRecords(list);
-    toast('Punched OUT at ' + fmtTime(now) + (remark ? ' · remark saved' : ''));
+    toast('Punched IN at ' + fmtTime(now) + (remark ? ' · remark saved' : '') + locNote);
+  } else {
+    list.push({ id: uid(), empId: current.id, type: 'out', ts: now, remark, loc, updatedAt: now });
+    saveRecords(list);
+    toast('Punched OUT at ' + fmtTime(now) + (remark ? ' · remark saved' : '') + locNote);
   }
   localChanged();
   render();
@@ -550,6 +581,22 @@ function viewAdmin() {
     </div>
 
     <div class="card">
+      <h2>Punch Map</h2>
+      <div class="toolbar">
+        <input type="date" id="m-from" title="From date" />
+        <input type="date" id="m-to" title="To date" />
+        <select id="m-emp">
+          <option value="">All employees</option>
+          ${emps.map((e) => `<option value="${e.id}">${esc(e.name)}</option>`).join('')}
+        </select>
+        <button class="btn btn-ghost btn-small" id="btn-mfilter">Show on map</button>
+        <span class="muted" id="map-count"></span>
+      </div>
+      <div id="punch-map"></div>
+      <p class="muted" id="map-hint"></p>
+    </div>
+
+    <div class="card">
       <h2>Attendance Log</h2>
       <div class="toolbar">
         <input type="date" id="f-from" title="From date" />
@@ -590,6 +637,79 @@ function rowsForFilter(list) {
       <td>${r.remark ? esc(r.remark) : '—'}</td>
     </tr>`;
   }).join('');
+}
+
+/* ---------- Punch map (admin only) ---------- */
+function mapFilteredRecords() {
+  const from = $('#m-from').value ? new Date($('#m-from').value + 'T00:00:00').getTime() : 0;
+  const to   = $('#m-to').value   ? new Date($('#m-to').value + 'T23:59:59').getTime() : Infinity;
+  const emp  = $('#m-emp').value;
+  return records()
+    .filter((r) => r.ts >= from && r.ts <= to && (!emp || r.empId === emp))
+    .sort((a, b) => b.ts - a.ts);
+}
+
+function initPunchMap() {
+  const div = $('#punch-map');
+  if (!div) return;
+  if (typeof L === 'undefined') {
+    div.innerHTML = '<p class="empty">Map library not loaded yet — it appears once online (one-time download).</p>';
+    return;
+  }
+  try {
+    punchMap = L.map('punch-map', { scrollWheelZoom: false });
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19,
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+    }).addTo(punchMap);
+    punchLayer = L.layerGroup().addTo(punchMap);
+    punchMap.setView([20.59, 78.96], 5);
+    renderMapMarkers();
+  } catch {
+    punchMap = null;
+    punchLayer = null;
+    div.innerHTML = '<p class="empty">Map could not start in this browser.</p>';
+  }
+}
+
+function renderMapMarkers() {
+  const countEl = $('#map-count');
+  const hintEl = $('#map-hint');
+  if (!punchMap || !punchLayer) return;
+  punchLayer.clearLayers();
+  const all = mapFilteredRecords();
+  const withLoc = all.filter((r) => r.loc && typeof r.loc.lat === 'number');
+  if (countEl) countEl.textContent = withLoc.length + ' of ' + all.length + ' punches have location';
+  if (hintEl) {
+    hintEl.textContent = !all.length
+      ? 'No punches in this range.'
+      : !withLoc.length
+        ? 'No location data in this range — location is captured on the device at punch time (needs GPS + permission).'
+        : '';
+  }
+  const pts = [];
+  withLoc.forEach((r) => {
+    const e = employees().find((x) => x.id === r.empId);
+    const icon = L.divIcon({
+      className: 'map-pin-wrap',
+      html: `<span class="map-pin ${r.type}"></span>`,
+      iconSize: [18, 18],
+      iconAnchor: [9, 9],
+    });
+    L.marker([r.loc.lat, r.loc.lon], { icon })
+      .bindPopup(
+        `<b>${esc(e ? e.name : 'Deleted user')}</b> · ${r.type === 'in' ? 'Punch In' : 'Punch Out'}` +
+        `<br>${fmtDate(r.ts)} · ${fmtTime(r.ts)}` +
+        (r.loc.acc ? `<br>Accuracy &plusmn;${r.loc.acc}m` : '') +
+        (r.remark ? `<br>Remark: ${esc(r.remark)}` : '')
+      )
+      .addTo(punchLayer);
+    pts.push([r.loc.lat, r.loc.lon]);
+  });
+  try {
+    if (pts.length) punchMap.fitBounds(pts, { padding: [30, 30], maxZoom: 16 });
+    else punchMap.setView([20.59, 78.96], 5);
+  } catch { /* ignore */ }
 }
 
 /* ---------- Admin employee actions ---------- */
@@ -685,6 +805,16 @@ function bindView() {
 
   const fBtn = $('#btn-filter');
   if (fBtn) fBtn.addEventListener('click', () => { $('#rec-body').innerHTML = rowsForFilter(filteredRecords()); });
+
+  const mBtn = $('#btn-mfilter');
+  if (mBtn) {
+    mBtn.addEventListener('click', renderMapMarkers);
+    ['m-from', 'm-to', 'm-emp'].forEach((id) => {
+      const el = $('#' + id);
+      if (el) el.addEventListener('change', renderMapMarkers);
+    });
+    initPunchMap();
+  }
 }
 
 /* ================= Global events ================= */
