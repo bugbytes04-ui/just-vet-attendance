@@ -31,7 +31,7 @@ window.Sync = (function () {
   let mode = null;          // 'host' | 'join'
   let status = 'idle';      // idle | connecting | connected | error
   let detail = '';
-  const APP_VERSION = 'v12';
+  const APP_VERSION = 'v15';
   let connectTimer = null;
   let watchdog = null;
   let everConnected = false;   // this join session ever reached the host
@@ -292,17 +292,7 @@ window.Sync = (function () {
   }
 
   /* ---------- Auth hook (called by app.js) ---------- */
-  let autoOpenTimer = null;
-
-  function scheduleAutoOpen() {
-    clearTimeout(autoOpenTimer);
-    autoOpenTimer = setTimeout(() => {
-      if (current && status !== 'connected') openModal();
-    }, 1500);
-  }
-
   function onAuth() {
-    clearTimeout(autoOpenTimer);
     if (!current) {
       teardown();
       closeModal();
@@ -324,7 +314,6 @@ window.Sync = (function () {
       if (last) join(last);
       else { status = 'idle'; refresh(); }
     }
-    scheduleAutoOpen();
   }
 
   /* ---------- Wire UI ---------- */
